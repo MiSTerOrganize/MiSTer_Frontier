@@ -65,14 +65,13 @@ it runs.
 
 You don't have to install everything. Add a `filter = ...` line to the
 `[MiSTerOrganize/MiSTer_Frontier]` section of your `downloader.ini` to
-choose specific cores. Four tags are available:
+choose specific cores. Three tags are available:
 
 | Tag | What it includes |
 |---|---|
 | `pico-8` | PICO-8 fantasy console (RBF + emulator + BIOS + handler + docs) |
 | `openbor-4086` | OpenBOR engine Build 4086 (legacy PAK collections; archived, no further updates) |
 | `openbor-7533` | OpenBOR engine 4.0 Build 7533 (modern PAK collections) |
-| `flash` | Flash games and animations (RBF + player + handler + docs) |
 
 **Examples:**
 
@@ -82,9 +81,8 @@ db_url = https://raw.githubusercontent.com/MiSTerOrganize/MiSTer_Frontier/db/db.
 filter = pico-8                            # PICO-8 only
 # filter = openbor-4086                    # OpenBOR 4086 only
 # filter = openbor-7533                    # OpenBOR 7533 only
-# filter = flash                           # Flash only
-# filter = openbor-4086 openbor-7533       # both OpenBOR engines, nothing else
-# filter = pico-8 openbor-7533 flash       # everything but the legacy 4086
+# filter = openbor-4086 openbor-7533       # both OpenBOR engines, no PICO-8
+# filter = pico-8 openbor-7533             # PICO-8 + 7533, skip the legacy 4086
 # (omit the filter line)                   # everything (default)
 ```
 
@@ -128,7 +126,6 @@ per-core repositories:
 | [MiSTer_PICO-8](https://github.com/MiSTerOrganize/MiSTer_PICO-8) | PICO-8 source, FPGA, ARM emulator, RBF, BIOS, docs |
 | [MiSTer_OpenBOR_4086](https://github.com/MiSTerOrganize/MiSTer_OpenBOR_4086) | OpenBOR Build 4086 source, FPGA, ARM build, RBF, docs (archived; still installed, no further updates) |
 | [MiSTer_OpenBOR_7533](https://github.com/MiSTerOrganize/MiSTer_OpenBOR_7533) | OpenBOR Build 7533 source, FPGA, ARM build, RBF, docs |
-| [MiSTer_Flash](https://github.com/MiSTerOrganize/MiSTer_Flash) | Flash player source, FPGA, ARM build, RBF, docs |
 | MiSTer_Frontier (this repo) | Combiner — `external_files.csv`, Master_Daemon, Install and Uninstall scripts, DB build workflow |
 
 Source isn't downloaded to your MiSTer; it's on GitHub for reading,

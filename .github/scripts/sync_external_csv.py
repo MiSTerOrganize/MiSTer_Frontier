@@ -32,7 +32,6 @@ PER_CORE_REPOS = [
     "MiSTer_PICO-8",
     "MiSTer_OpenBOR_4086",
     "MiSTer_OpenBOR_7533",
-    "MiSTer_Flash",
 ]
 CSV_PATH = Path("external_files.csv")
 DATED_RBF_RE = re.compile(r"^(?P<stem>.+?)_(?P<date>\d{8})\.rbf$")
