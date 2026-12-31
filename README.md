@@ -49,6 +49,16 @@ To remove MiSTer Frontier, run `Scripts/Uninstall_MiSTer_Frontier.sh`
 from the Scripts menu, then delete the `[MiSTerOrganize/MiSTer_Frontier]`
 section from `downloader.ini` so `update_all` stops reinstalling it.
 
+- **Safe** removes only our own files. Your games, saves and settings stay.
+- **Purge** also deletes your games, saves and settings for these cores,
+  including games you copied there yourself. It lists every folder and asks
+  you to confirm first.
+
+**Upgrading from an old manual install?** Do not run an old
+`Install_OpenBOR.sh` or `Install_PICO-8.sh`. They are retired and can break a
+working core. `Install_MiSTer_Frontier.sh` removes them, and moves your packs
+from `games/OpenBOR_4086/` and `games/OpenBOR_7533/` to `games/OpenBOR/Paks/`.
+
 ## How it works
 
 When you load a Frontier core from MiSTer's menu, the FPGA loads the

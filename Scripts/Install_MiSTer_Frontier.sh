@@ -1,221 +1,239 @@
 #!/bin/bash
-# Re-exec under bash if started with `sh <script>`. This file uses bash
-# features -- arrays, `read -n 1`, `read -d` -- that ash silently mishandles
-# rather than refusing, so a `sh` invocation would not fail, it would
-# misbehave: the prompt reads nothing and, under `set -u`, dies on an unset
-# choice; the migration loop errors out mid-move leaving content split
-# across two folders.
+# Re-exec under bash if started with `sh <script>`: this file uses bash
+# features (arrays, `read -d`) that ash mishandles instead of refusing.
 [ -n "$BASH_VERSION" ] || exec bash "$0" "$@"
 #
-# MiSTer Frontier — One-time install
+# MiSTer Frontier - One-time install
 #
 # Run this from MiSTer's Scripts menu after the first 'update_all' that
-# pulls in MiSTer Frontier files. Performs the only steps update_all
-# can't do on its own:
+# pulls in MiSTer Frontier files. It does what update_all cannot:
 #
-#   1. chmod +x on the master daemon
-#   2. Strip any obsolete per-core daemon registrations from earlier
-#      MiSTer Frontier installs (pico8_daemon.sh, openbor_*_daemon.sh)
-#   3. Register Master_Daemon in /media/fat/linux/user-startup.sh so it
-#      auto-starts at every boot
-#   4. Start Master_Daemon now so the user doesn't have to reboot
+#   1. Removes our retired installers, which break a working core
+#   2. Checks that every core's files are present and not empty
+#   3. Sets the executable bits
+#   4. Moves games from the old per-build OpenBOR folders
+#   5. Registers Master_Daemon in user-startup.sh and starts it
 #
-# Idempotent — re-running it is a no-op.
+# It never deletes games. Safe to run more than once.
+#
+# A NEW CORE MUST BE ADDED to the check_build calls in step 2.
 
-MASTER="/media/fat/MiSTer_Frontier/Master_Daemon.sh"
-STARTUP="/media/fat/linux/user-startup.sh"
-STARTUP_UNDERSCORE="/media/fat/linux/_user-startup.sh"
+FAT="/media/fat"
+MASTER="$FAT/MiSTer_Frontier/Master_Daemon.sh"
+STARTUP="$FAT/linux/user-startup.sh"
+STARTUP_UNDERSCORE="$FAT/linux/_user-startup.sh"
 
 echo "=== MiSTer Frontier -- One-time setup ==="
 echo
 
-# Sanity check
-if [ ! -f "$MASTER" ]; then
-    echo "ERROR: $MASTER not found."
+if [ ! -s "$MASTER" ]; then
+    echo "ERROR: $MASTER is missing or empty."
     echo
-    echo "Run 'update_all' first to download MiSTer Frontier files,"
-    echo "then run this script again."
+    echo "Turn on MiSTer Frontier in update_all, run update_all, then run"
+    echo "this script again. Nothing was changed."
     exit 1
 fi
 
-# 1) Set executable bit on Master_Daemon, hybrid-core ARM binaries, and
-# per-core _handler.sh launchers. raw.githubusercontent.com serves files
-# with mode 0644; on FAT/exFAT (most MiSTers) the missing exec bit is
-# silently tolerated — the kernel ignores mode bits on those filesystems.
-# BUT if /media/fat/games/ is hosted on an NFS share (where Unix
-# permissions ARE enforced), the ARM binaries can't be executed and the
-# hybrid cores black-screen on launch. Discovery-driven so future hybrid
-# cores added to /media/fat/games/<CoreName>/ get handled automatically.
-# Reported by community user 2026-05-23 (NFS-hosted /games/).
-chmod 0755 "$MASTER"
-echo "  OK chmod 0755 $MASTER"
-
-for handler in /media/fat/games/*/_handler.sh; do
-    [ -f "$handler" ] || continue
-    core_dir=$(dirname "$handler")
-    core_name=$(basename "$core_dir")
-    # Handler script
-    chmod 0755 "$handler" 2>/dev/null
-    echo "  OK chmod 0755 $handler"
-    # ARM binaries: every executable file directly in games/<CoreName>/
-    # that isn't a .sh script. Picks up PICO-8 + OpenBOR_4086 +
-    # OpenBOR_7533 today and any future hybrid-core binary automatically.
-    for f in "$core_dir"/*; do
-        [ -f "$f" ] || continue
-        case "$f" in
-            *.sh|*.p8|*.png|*.cfg|*.txt|*.md) continue ;;
-        esac
-        # Heuristic: file is a candidate ARM binary if it has no extension
-        # OR matches the core name pattern. Either way, chmod 0755 — no
-        # harm on FAT/exFAT; required on NFS.
-        bin=$(basename "$f")
-        case "$bin" in
-            "$core_name"|"$core_name"_*)
-                chmod 0755 "$f" 2>/dev/null
-                echo "  OK chmod 0755 $f"
-                ;;
-        esac
-    done
+# --- 1) Retired per-core installers ----------------------------------------
+# They download from folders that no longer exist, and wget empties the
+# existing core before it finds that out. Checked by content: somebody else's
+# script could have the same name.
+for f in "$FAT/Scripts/Install_PICO-8.sh" "$FAT/Scripts/Install_OpenBOR.sh"; do
+    if [ -f "$f" ] && grep -qE 'REPO(_URL)?=.*MiSTerOrganize/MiSTer_' "$f"; then
+        rm -f "$f" && echo "  OK Removed outdated installer $f"
+    fi
 done
 
-# 2a) Resolve which startup file MiSTer Main actually reads at boot.
-# MiSTer's convention: linux/user-startup.sh (no underscore) is executed.
-# linux/_user-startup.sh (with underscore) is a deactivated/template state.
-# If the user has ONLY the underscore variant, our install previously
-# became a silent no-op — meaning Master_Daemon wouldn't auto-start on
-# reboot. Fix: detect the case, prefer the active file, create it if
-# neither exists. Reported by community user 2026-05-22.
-if [ -f "$STARTUP" ]; then
-    ACTIVE_STARTUP="$STARTUP"
-    echo "  OK Using existing $STARTUP"
-elif [ -f "$STARTUP_UNDERSCORE" ]; then
-    # User has only the underscore variant — promote it by writing to
-    # the no-underscore name (which is what MiSTer Main actually reads).
-    # Preserve their existing content by copying first.
-    cp -f "$STARTUP_UNDERSCORE" "$STARTUP"
-    chmod +x "$STARTUP"
-    ACTIVE_STARTUP="$STARTUP"
-    echo "  OK Promoted $STARTUP_UNDERSCORE -> $STARTUP (MiSTer Main reads"
-    echo "    the no-underscore version at boot; the underscore variant"
-    echo "    is a deactivated template that wouldn't run)"
-else
-    # Neither variant exists — create the active one fresh.
-    cat > "$STARTUP" <<'EOF'
-#!/bin/sh
-# MiSTer user startup script — runs at every boot.
-EOF
-    chmod +x "$STARTUP"
-    ACTIVE_STARTUP="$STARTUP"
-    echo "  OK Created $STARTUP (didn't exist before)"
-fi
+# What they leave behind: an emptied core in PICO-8's original _Console home.
+# Only 0-byte files are removed; a working old core there is left alone.
+for f in "$FAT/_Console/PICO-8.rbf" \
+         "$FAT/_Console/PICO-8"_[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9].rbf; do
+    if [ -f "$f" ] && [ ! -s "$f" ]; then
+        rm -f "$f" && echo "  OK Removed empty core file $f"
+    fi
+done
 
-# 2b) Strip obsolete per-core daemon registrations from the active file
-sed -i '/pico8_daemon\.sh/d'              "$ACTIVE_STARTUP"
-sed -i '/openbor_4086_daemon\.sh/d'       "$ACTIVE_STARTUP"
-sed -i '/openbor_7533_daemon\.sh/d'       "$ACTIVE_STARTUP"
-sed -i '/PICO-8 auto-launch daemon/d'     "$ACTIVE_STARTUP"
-sed -i '/OpenBOR auto-launch daemon/d'    "$ACTIVE_STARTUP"
-echo "  OK Cleared obsolete per-core daemon registrations"
+# --- 2) Are the core files really there? -----------------------------------
+GOOD=0
+BAD=0
 
-# 3) Register Master_Daemon (idempotent)
-if ! grep -qF "Master_Daemon.sh" "$ACTIVE_STARTUP"; then
-    echo ""                                                    >> "$ACTIVE_STARTUP"
-    echo "# MiSTer Frontier -- hybrid core master daemon"       >> "$ACTIVE_STARTUP"
-    echo "bash $MASTER &"                                       >> "$ACTIVE_STARTUP"
-    echo "  OK Registered Master_Daemon in $ACTIVE_STARTUP"
-else
-    echo "  OK Master_Daemon already registered in $ACTIVE_STARTUP"
-fi
-
-# 4) Kill any pre-existing per-core daemons (now obsolete)
-killall pico8_daemon.sh        2>/dev/null
-killall openbor_4086_daemon.sh 2>/dev/null
-killall openbor_7533_daemon.sh 2>/dev/null
-
-# 4b) Migrate from pre-unification OpenBOR layout (May 2026):
-# Both OpenBOR builds now share games/OpenBOR/ folder. Move user PAKs
-# from the legacy per-build folders, then remove the old folder skeleton.
-if [ -d /media/fat/games/OpenBOR_4086 ] || [ -d /media/fat/games/OpenBOR_7533 ]; then
-    mkdir -p /media/fat/games/OpenBOR/Paks
-    for old in /media/fat/games/OpenBOR_4086 /media/fat/games/OpenBOR_7533; do
-        [ -d "$old/Paks" ] || continue
-        # Move PAK files (deduplicated by name — won't clobber existing target)
-        find "$old/Paks" -maxdepth 1 -type f -name '*.pak' -print0 \
-            | while IFS= read -r -d '' f; do
-                base=$(basename "$f")
-                if [ ! -e "/media/fat/games/OpenBOR/Paks/$base" ]; then
-                    mv -f "$f" "/media/fat/games/OpenBOR/Paks/" 2>/dev/null
-                fi
-            done
-        # Move any sub-folders of Paks/ (custom organization)
-        find "$old/Paks" -maxdepth 1 -mindepth 1 -type d -exec mv -f {} /media/fat/games/OpenBOR/Paks/ \; 2>/dev/null
+# $1 = build name, $2 = games folder, $3... = extra files that must be there
+check_build() {
+    local build="$1" dir="$2" rbf="" f p root problems=""
+    shift 2
+    for f in "$FAT/_Other/${build}"_[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9].rbf; do
+        [ -f "$f" ] || continue
+        if [ -s "$f" ]; then rbf="$f"; else problems="$problems
+      EMPTY   $f"; fi
     done
-    # Remove obsolete binaries + handlers (handled by update_all manifest now)
-    rm -f /media/fat/games/OpenBOR_4086/OpenBOR /media/fat/games/OpenBOR_4086/_handler.sh 2>/dev/null
-    rm -f /media/fat/games/OpenBOR_7533/OpenBOR /media/fat/games/OpenBOR_7533/_handler.sh 2>/dev/null
-    rm -rf /media/fat/games/OpenBOR_4086/Logs /media/fat/games/OpenBOR_7533/Logs 2>/dev/null
-    rmdir /media/fat/games/OpenBOR_4086/Paks /media/fat/games/OpenBOR_7533/Paks 2>/dev/null
-    rmdir /media/fat/games/OpenBOR_4086 /media/fat/games/OpenBOR_7533 2>/dev/null
-    echo "  OK Migrated OpenBOR_4086/7533 layouts -> unified games/OpenBOR/"
+    p="$FAT/games/$dir/$build"
+    # Neither half present: this core was not chosen in update_all.
+    [ -z "$rbf$problems" ] && [ ! -e "$p" ] && return 0
+    [ -z "$rbf$problems" ] && problems="$problems
+      MISSING $FAT/_Other/${build}_<date>.rbf"
+
+    for p in "$p" "$FAT/games/$dir/_handler.sh" "$@"; do
+        [ -s "$p" ] && continue
+        if [ -e "$p" ]; then
+            problems="$problems
+      EMPTY   $p"
+            continue
+        fi
+        problems="$problems
+      MISSING $p"
+        for root in /media/usb0 /media/usb1 /media/usb2 /media/usb3 /media/usb4 /media/usb5 "$FAT/cifs"; do
+            [ -s "$root${p#"$FAT"}" ] && problems="$problems
+              (found on $root, but this core only runs from $FAT/games)"
+        done
+    done
+
+    if [ -z "$problems" ]; then
+        GOOD=$((GOOD + 1))
+        echo "  OK $build files are complete"
+    else
+        BAD=$((BAD + 1))
+        echo "  ! $build is NOT complete:$problems"
+    fi
+}
+
+check_build "PICO-8"       "PICO-8"  "$FAT/games/PICO-8/bios.p8"
+check_build "OpenBOR_4086" "OpenBOR"
+check_build "OpenBOR_7533" "OpenBOR"
+
+how_to_fix() {
+    echo "To fix it: delete any file marked EMPTY, check that the SD card has"
+    echo "free space, run update_all, then run this script again."
+}
+
+if [ "$GOOD" -eq 0 ]; then
+    echo
+    echo "=== Setup NOT done ==="
+    [ "$BAD" -eq 0 ] && echo "No MiSTer Frontier cores were found on this SD card."
+    how_to_fix
+    echo "Your existing cores and games were not changed."
+    exit 1
 fi
 
-# 4b) Migrate from v2.2-and-earlier log layouts:
-#   - games/OpenBOR/Logs/        — engine wrote here via "./Logs/..." relative paths before v2.3
-#   - logs/OpenBOR/              — handler used unified LOGDIR=/media/fat/logs/OpenBOR briefly
-# v2.3 fix: engine + handler both write per-build to logs/OpenBOR_4086/ or logs/OpenBOR_7533/.
-# Clean up the stale dirs so audits + tail-F workflows aren't confused by ghost content.
-rm -rf /media/fat/games/OpenBOR/Logs 2>/dev/null
-rm -rf /media/fat/logs/OpenBOR 2>/dev/null
+# --- 3) Executable bits ----------------------------------------------------
+# update_all's downloads arrive without them. FAT/exFAT ignores the bit, but
+# games/ on an NFS share does not, and the cores then show a black screen.
+for f in "$MASTER" \
+         "$FAT/games/PICO-8/PICO-8" "$FAT/games/PICO-8/_handler.sh" \
+         "$FAT/games/OpenBOR/OpenBOR_4086" "$FAT/games/OpenBOR/OpenBOR_7533" \
+         "$FAT/games/OpenBOR/_handler.sh"; do
+    [ -f "$f" ] && chmod 0755 "$f" 2>/dev/null
+done
+echo "  OK Set executable permissions"
 
-# 4c) Migrate from pre-unification OpenBOR docs layout: per-build README
-# folders are replaced by a single docs/OpenBOR/README.md.
-if [ -d /media/fat/docs/OpenBOR_4086 ] || [ -d /media/fat/docs/OpenBOR_7533 ]; then
-    rm -rf /media/fat/docs/OpenBOR_4086 /media/fat/docs/OpenBOR_7533 2>/dev/null
-    echo "  OK Removed legacy per-build docs/OpenBOR_*/ folders (single docs/OpenBOR/ now)"
+# --- 4) Old per-build OpenBOR folders --------------------------------------
+# Both builds now share games/OpenBOR/. Moves, never deletes: anything whose
+# name already exists in the new folder stays where it is and is reported.
+NEWPAKS="$FAT/games/OpenBOR/Paks"
+for old in "$FAT/games/OpenBOR_4086" "$FAT/games/OpenBOR_7533"; do
+    [ -d "$old" ] || continue
+    moved=0
+    mkdir -p "$NEWPAKS"
+    # Packs sitting loose in the core folder, then everything inside Paks/.
+    while IFS= read -r -d '' f; do
+        [ -e "$NEWPAKS/$(basename "$f")" ] && continue
+        mv "$f" "$NEWPAKS/" 2>/dev/null && moved=$((moved + 1))
+    done < <(find "$old" -maxdepth 1 -type f -iname '*.pak' -print0
+             [ -d "$old/Paks" ] && find "$old/Paks" -mindepth 1 -maxdepth 1 -print0)
+    # Files we shipped there, by exact name.
+    b="${old##*_}"
+    rm -f "$old/OpenBOR" "$old/_handler.sh" "$old/openbor_${b}_daemon.sh" 2>/dev/null
+    rm -rf "$old/Logs" "$old/.Logs" 2>/dev/null
+    rmdir "$old/Paks" 2>/dev/null
+    rmdir "$old" 2>/dev/null
+    if [ "$moved" -gt 0 ]; then
+        echo "  OK MOVED $moved item(s) from $old"
+        echo "     Your packs are now in $NEWPAKS"
+    fi
+    [ -d "$old" ] && echo "  ! Some files are still in $old (kept; not deleted)"
+done
+
+rm -rf "$FAT/games/OpenBOR/Logs" "$FAT/logs/OpenBOR" 2>/dev/null
+for b in 4086 7533; do
+    rm -f "$FAT/docs/OpenBOR_$b/README.md" 2>/dev/null
+    rmdir "$FAT/docs/OpenBOR_$b" 2>/dev/null
+done
+
+# --- 5) Boot entry ---------------------------------------------------------
+# MiSTer runs linux/user-startup.sh. linux/_user-startup.sh is a disabled
+# template, so a user who only has that one needs it copied to the live name.
+if [ ! -f "$STARTUP" ]; then
+    if [ -f "$STARTUP_UNDERSCORE" ]; then
+        cp -f "$STARTUP_UNDERSCORE" "$STARTUP"
+        echo "  OK Created $STARTUP from $STARTUP_UNDERSCORE"
+    else
+        printf '#!/bin/sh\n' > "$STARTUP"
+        echo "  OK Created $STARTUP"
+    fi
+    chmod +x "$STARTUP"
 fi
 
-# 5) Kill any prior Master_Daemon instance, then start fresh.
-#
-# 🛑 Master_Daemon is a SINGLETON. Two of them fight over the same DDR3 video
-# ring and produce jitter on every PAK, hot-swap failures and duplicate UI --
-# symptoms that read exactly like a code regression and once cost this project
-# a three-hour misdiagnosis. So this must END at exactly one, and must be able
-# to say so.
-#
-# The old form was `ps | grep | awk | xargs -r kill` + `sleep 1` + unconditional
-# start, then a check that asked only whether AT LEAST ONE exists -- which is
-# true of a stacked pair. Two ways it stacked: BusyBox `ps` truncates COMMAND to
-# terminal width, so a narrow console hides the match; and the outgoing daemon's
-# own TERM trap sleeps 1s killing its child, outliving the sleep here.
-_count_daemons() { ps -e -o pid,ppid,args 2>/dev/null \
-    | grep -E "bash.*Master_Daemon\.sh" | grep -v grep | awk '$2==1' | wc -l; }
+sed -i -e '/pico8_daemon\.sh/d' \
+       -e '/openbor_4086_daemon\.sh/d' \
+       -e '/openbor_7533_daemon\.sh/d' \
+       -e '/PICO-8 auto-launch daemon/d' \
+       -e '/OpenBOR.*auto-launch daemon/d' "$STARTUP"
 
-pkill -TERM -f "Master_Daemon.sh" 2>/dev/null
+if ! grep -qF "Master_Daemon.sh" "$STARTUP"; then
+    # Comment byte-identical to Master_Daemon.sh's own; Uninstall matches it.
+    printf '\n# MiSTer Frontier -- hybrid core master daemon\nbash %s &\n' "$MASTER" >> "$STARTUP"
+fi
+if grep -qF "Master_Daemon.sh" "$STARTUP"; then
+    echo "  OK Starts at boot ($STARTUP)"
+else
+    BAD=$((BAD + 1))
+    echo "  ! Could not write $STARTUP -- the cores will not start after a reboot"
+fi
+
+# --- 6) Start Master_Daemon now --------------------------------------------
+# It is a SINGLETON: two of them fight over the same video buffer and cause
+# jitter on every game. TERM, then KILL, and never start one beside a survivor.
+# Count daemons, not the short-lived subshells a daemon forks (same command
+# line, but their parent is itself a daemon). Do NOT test for parent == 1: while
+# this script is still running, IT is the new daemon's parent, so that test
+# reported "failed to start" after every successful start.
+count_daemons() {
+    ps -e -o pid,ppid,args 2>/dev/null \
+    | awk '/bash.*Master_Daemon\.sh/ && !/awk/ { par[$1] = $2 }
+           END { for (p in par) if (!(par[p] in par)) n++; print n + 0 }'
+}
+
+for s in pico8_daemon.sh openbor_4086_daemon.sh openbor_7533_daemon.sh Master_Daemon.sh; do
+    pkill -TERM -f "$s" 2>/dev/null
+done
 sleep 2
-pkill -KILL -f "Master_Daemon.sh" 2>/dev/null
+for s in pico8_daemon.sh openbor_4086_daemon.sh openbor_7533_daemon.sh Master_Daemon.sh; do
+    pkill -KILL -f "$s" 2>/dev/null
+done
 sleep 1
 
-if [ "$(_count_daemons)" != "0" ]; then
-    echo "  ! A Master_Daemon survived SIGKILL -- NOT starting another."
-    echo "    Starting one now would stack a second instance. Reboot, then re-run."
+if [ "$(count_daemons)" -ne 0 ]; then
+    BAD=$((BAD + 1))
+    echo "  ! The old background helper would not stop. Reboot, then run this again."
 else
     nohup bash "$MASTER" </dev/null >/dev/null 2>&1 &
     sleep 1
-    _n=$(_count_daemons)
-    if [ "$_n" = "1" ]; then
-        echo "  OK Master_Daemon started (exactly 1 running)"
-    elif [ "$_n" = "0" ]; then
-        echo "  ! Master_Daemon failed to start -- check $MASTER for errors"
+    n=$(count_daemons)
+    if [ "$n" -eq 1 ]; then
+        echo "  OK Background helper started"
     else
-        echo "  ! $_n Master_Daemon instances are running -- that is a dual-daemon."
-        echo "    Reboot to clear it; do not leave it in this state."
+        BAD=$((BAD + 1))
+        echo "  ! Expected 1 background helper, found $n. Reboot, then run this again."
     fi
 fi
 
 echo
-echo "Setup complete. MiSTer Frontier hybrid cores will now auto-launch"
-echo "when you load them from MiSTer's cores menu. No reboot needed."
-echo
-echo "Running 'update_all' from now on will keep everything current --"
-echo "you only need this script once."
+if [ "$BAD" -gt 0 ]; then
+    echo "=== Setup finished WITH PROBLEMS ==="
+    echo "See the lines marked ! above. Everything marked OK will work."
+    how_to_fix
+    exit 1
+fi
+echo "=== Setup complete ==="
+echo "Load a MiSTer Frontier core from the _Other menu. No reboot needed."
+echo "You only need this script once; update_all keeps everything current."
 echo
